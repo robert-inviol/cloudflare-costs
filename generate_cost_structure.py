@@ -17,7 +17,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from fetch_cloudflare_costs import (
     fetch_subscriptions,
-    fetch_billing_history,
     synthesize_daily_costs,
     validate_config,
 )
@@ -168,7 +167,7 @@ def generate_structure(rows):
 def main():
     print("=" * 60)
     print("Cloudflare Cost Structure Generator")
-    print("Subscription + billing history data")
+    print("Subscription-based daily cost synthesis")
     print("=" * 60)
     print()
 
@@ -178,19 +177,15 @@ def main():
     subscriptions = fetch_subscriptions()
     print(f"    Found {len(subscriptions)} subscriptions")
 
-    print("[2] Fetching billing history...")
-    billing_history = fetch_billing_history()
-    print(f"    Found {len(billing_history)} billing entries")
-
-    print("[3] Synthesizing daily costs...")
-    rows = synthesize_daily_costs(subscriptions, billing_history)
+    print("[2] Synthesizing daily costs...")
+    rows = synthesize_daily_costs(subscriptions)
     print(f"    Generated {len(rows)} daily cost entries")
 
     if not rows:
         print("    No data to process")
         return 1
 
-    print("[4] Generating directory structure...")
+    print("[3] Generating directory structure...")
     summary = generate_structure(rows)
 
     print()

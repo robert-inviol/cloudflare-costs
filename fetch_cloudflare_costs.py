@@ -72,24 +72,22 @@ def fetch_billing_history(pages=3):
     return all_items
 
 
-def synthesize_daily_costs(subscriptions, billing_history):
+def synthesize_daily_costs(subscriptions):
     """
-    Convert subscription and billing data into per-resource daily costs.
+    Convert subscription data into per-resource daily costs.
 
     Since Cloudflare doesn't provide per-resource daily breakdowns, we synthesize them
-    from subscription prices (divided by days in month).
+    by dividing monthly subscription prices by days in each month.
 
-    Billing history is used only for usage-based charges that exceed subscription prices.
-    We don't add billing history charges directly because they include subscription costs,
-    which would double-count against the synthesized subscription daily costs.
+    Note: Billing history is not used because it contains only lump-sum invoice amounts
+    with no description or line-item breakdown. Those invoices include subscription charges,
+    so adding them would double-count. Usage-based charges (e.g. Workers AI neurons,
+    Stream minutes) that exceed the subscription base price are not captured here.
 
     Returns list of dicts matching the format expected by generate_cost_structure.
     """
     today = datetime.now()
     rows = []
-
-    # Track total monthly subscription price for reconciliation
-    total_subscription_price = 0
 
     # Process active subscriptions - synthesize last 45 days of daily costs
     # Only use the subscription-level price (component_values contain quantities, not prices)
@@ -101,47 +99,8 @@ def synthesize_daily_costs(subscriptions, billing_history):
         service_name = _categorize_description(product_name)
 
         if price > 0:
-            total_subscription_price += price
             daily_rows = _synthesize_subscription_daily(name, service_name, price, currency, today)
             rows.extend(daily_rows)
-
-    # Process billing history for usage charges that exceed subscription totals.
-    # Each billing history entry is a lump-sum charge that includes subscriptions,
-    # so we only capture the overage as "usage_charges".
-    seen_periods = set()
-    for item in billing_history:
-        description = item.get("description", "Unknown charge")
-        amount = item.get("amount", 0)
-        currency = item.get("currency", "USD")
-        occurred_at = item.get("occurred_at")
-        item_type = item.get("type", "")
-
-        # Skip credits, refunds, etc.
-        if amount <= 0 or item_type in ("credit", "refund"):
-            continue
-
-        if occurred_at:
-            try:
-                date_str = datetime.fromisoformat(occurred_at.replace("Z", "+00:00")).strftime("%Y-%m-%d")
-            except (ValueError, AttributeError):
-                continue
-
-            period_key = f"{description}_{date_str}"
-            if period_key in seen_periods:
-                continue
-            seen_periods.add(period_key)
-
-            # Only record the usage overage beyond subscription prices
-            overage = amount - total_subscription_price
-            if overage > 0.005:
-                rows.append({
-                    "date": date_str,
-                    "resource_name": "usage_charges",
-                    "service_name": _categorize_description(description),
-                    "cost": round(overage, 2),
-                    "currency": currency,
-                    "source": "billing_history",
-                })
 
     return rows
 
@@ -221,10 +180,6 @@ if __name__ == "__main__":
     subs = fetch_subscriptions()
     print(f"  Found {len(subs)} subscriptions")
 
-    print("Fetching billing history...")
-    history = fetch_billing_history()
-    print(f"  Found {len(history)} billing entries")
-
     print("Synthesizing daily costs...")
-    rows = synthesize_daily_costs(subs, history)
+    rows = synthesize_daily_costs(subs)
     print(f"  Generated {len(rows)} daily cost entries")
