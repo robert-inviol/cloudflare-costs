@@ -76,14 +76,20 @@ def synthesize_daily_costs(subscriptions, billing_history):
     """
     Convert subscription and billing data into per-resource daily costs.
 
-    Since Cloudflare doesn't provide daily breakdowns, we synthesize them:
-    - For subscriptions: divide monthly price by days in current month
-    - For billing history items: use the billed amount on the billing date
+    Since Cloudflare doesn't provide per-resource daily breakdowns, we synthesize them
+    from subscription prices (divided by days in month).
+
+    Billing history is used only for usage-based charges that exceed subscription prices.
+    We don't add billing history charges directly because they include subscription costs,
+    which would double-count against the synthesized subscription daily costs.
 
     Returns list of dicts matching the format expected by generate_cost_structure.
     """
     today = datetime.now()
     rows = []
+
+    # Track total monthly subscription price for reconciliation
+    total_subscription_price = 0
 
     # Process active subscriptions - synthesize last 45 days of daily costs
     # Only use the subscription-level price (component_values contain quantities, not prices)
@@ -95,13 +101,15 @@ def synthesize_daily_costs(subscriptions, billing_history):
         service_name = _categorize_description(product_name)
 
         if price > 0:
+            total_subscription_price += price
             daily_rows = _synthesize_subscription_daily(name, service_name, price, currency, today)
             rows.extend(daily_rows)
 
-    # Process billing history for actual billed amounts
+    # Process billing history for usage charges that exceed subscription totals.
+    # Each billing history entry is a lump-sum charge that includes subscriptions,
+    # so we only capture the overage as "usage_charges".
     seen_periods = set()
     for item in billing_history:
-        item_id = item.get("id", "unknown")
         description = item.get("description", "Unknown charge")
         amount = item.get("amount", 0)
         currency = item.get("currency", "USD")
@@ -112,7 +120,6 @@ def synthesize_daily_costs(subscriptions, billing_history):
         if amount <= 0 or item_type in ("credit", "refund"):
             continue
 
-        # Use billing date as the cost date
         if occurred_at:
             try:
                 date_str = datetime.fromisoformat(occurred_at.replace("Z", "+00:00")).strftime("%Y-%m-%d")
@@ -124,14 +131,17 @@ def synthesize_daily_costs(subscriptions, billing_history):
                 continue
             seen_periods.add(period_key)
 
-            rows.append({
-                "date": date_str,
-                "resource_name": sanitize_description(description),
-                "service_name": _categorize_description(description),
-                "cost": amount,
-                "currency": currency,
-                "source": "billing_history",
-            })
+            # Only record the usage overage beyond subscription prices
+            overage = amount - total_subscription_price
+            if overage > 0.005:
+                rows.append({
+                    "date": date_str,
+                    "resource_name": "usage_charges",
+                    "service_name": _categorize_description(description),
+                    "cost": round(overage, 2),
+                    "currency": currency,
+                    "source": "billing_history",
+                })
 
     return rows
 
