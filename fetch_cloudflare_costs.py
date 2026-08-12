@@ -12,8 +12,9 @@ Limitations:
   - Usage-based charges appear in billing history
 
 Environment variables:
-  CLOUDFLARE_ACCOUNT_ID - Cloudflare account ID
-  CLOUDFLARE_API_TOKEN  - API token with Billing:Read permission
+  CLOUDFLARE_ACCOUNT_ID   - Cloudflare account ID
+  CLOUDFLARE_API_TOKEN    - API token with Billing:Read permission
+  CLOUDFLARE_SYNTH_DAYS   - Optional, days of daily costs to synthesize (default 45)
 """
 
 import os
@@ -25,6 +26,12 @@ import requests
 ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
 API_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN")
 BASE_URL = "https://api.cloudflare.com/client/v4"
+
+# Synthesis projects TODAY's subscriptions backwards, so a longer window invents
+# history for periods when the plan may have differed. Recorded days are preserved
+# across runs, so the default only needs to cover the gap since the last run; raise
+# it deliberately for a one-off backfill.
+SYNTH_DAYS = int(os.environ.get("CLOUDFLARE_SYNTH_DAYS", "45"))
 
 
 def _headers():
@@ -89,7 +96,7 @@ def synthesize_daily_costs(subscriptions):
     today = datetime.now()
     rows = []
 
-    # Process active subscriptions - synthesize last 45 days of daily costs
+    # Process active subscriptions - synthesize the trailing SYNTH_DAYS of daily costs
     # Only use the subscription-level price (component_values contain quantities, not prices)
     for sub in subscriptions:
         name = _subscription_name(sub)
@@ -105,10 +112,11 @@ def synthesize_daily_costs(subscriptions):
     return rows
 
 
-def _synthesize_subscription_daily(resource_name, service_name, monthly_price, currency, today):
-    """Create synthetic daily cost entries for a subscription over the last 45 days."""
+def _synthesize_subscription_daily(resource_name, service_name, monthly_price, currency, today, days=None):
+    """Create synthetic daily cost entries for a subscription over the trailing window."""
+    days = SYNTH_DAYS if days is None else days
     rows = []
-    for days_ago in range(45):
+    for days_ago in range(days):
         date = today - timedelta(days=days_ago)
         days_in_month = monthrange(date.year, date.month)[1]
         daily_cost = monthly_price / days_in_month

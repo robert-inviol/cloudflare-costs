@@ -31,9 +31,65 @@ def sanitize_name(name):
     return name.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
 
 
+def load_existing_resources():
+    """Read the previously written per-resource files.
+
+    Daily costs are synthesized from a fixed trailing window, but the tree is
+    rebuilt from scratch on every run, so without this any day older than that
+    window is deleted from the repo and the recorded history shrinks daily.
+    """
+    existing = {}
+    by_resource = COSTS_DIR / "by-resource"
+    if not by_resource.is_dir():
+        return existing
+
+    for resource_dir in by_resource.iterdir():
+        cost_file = resource_dir / "cost.json"
+        if not cost_file.is_file():
+            continue
+        try:
+            with open(cost_file) as f:
+                existing[resource_dir.name] = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            continue
+
+    return existing
+
+
+def merge_existing(resources, existing):
+    """Fold previously recorded daily costs into the freshly synthesized resources.
+
+    Recorded days win on conflict. Costs are synthesized from the subscriptions
+    active *right now*, so re-synthesizing a past day would restate it against a
+    plan that may not have been in effect then. Subscriptions that have since been
+    cancelled are carried forward whole so their spend stays in the history.
+    """
+    for key, old in existing.items():
+        old_daily = old.get("daily_costs", {})
+        if not old_daily:
+            continue
+
+        if key in resources:
+            resources[key]["daily_costs"].update(old_daily)
+        else:
+            resources[key] = {
+                "resource_name": old.get("resource_name", key),
+                "categories": set(old.get("categories", [])),
+                "daily_costs": dict(old_daily),
+                "total_cost": 0,
+                "rolling_30d_cost": 0,
+                "source": (old.get("provider_metadata") or {}).get("billing_type", "unknown"),
+            }
+
+    return resources
+
+
 def generate_structure(rows):
     """Generate the directory structure from synthesized daily cost rows."""
     today = datetime.now().strftime("%Y-%m-%d")
+
+    # Read the existing tree before it is destroyed, so history outlives the window
+    existing = load_existing_resources()
 
     # Clean and recreate
     if COSTS_DIR.exists():
@@ -81,9 +137,19 @@ def generate_structure(rows):
                 resources[safe_name]["daily_costs"][date] = 0
             resources[safe_name]["daily_costs"][date] += cost
 
-        resources[safe_name]["total_cost"] += cost
-        if date and date >= cutoff_date:
-            resources[safe_name]["rolling_30d_cost"] += cost
+    # Carry forward days that predate the synthesis window, then recompute the
+    # aggregates over the merged series rather than the synthesized rows alone
+    merge_existing(resources, existing)
+
+    for data in resources.values():
+        daily = data["daily_costs"]
+        data["total_cost"] = sum(daily.values())
+        data["rolling_30d_cost"] = sum(c for d, c in daily.items() if d >= cutoff_date)
+
+    # data_end stays as synthesized (always through today); only the start moves back
+    merged_dates = [d for data in resources.values() for d in data["daily_costs"]]
+    if merged_dates:
+        data_start = min(merged_dates)
 
     # Write per-resource files
     for safe_name, data in resources.items():
